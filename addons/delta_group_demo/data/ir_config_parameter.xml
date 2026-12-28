@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <!-- PDFs load their styles from this address. Inside the container Odoo always listens on 8069,
+         whatever port or host name the browser uses. An address that is already set is kept. -->
+    <function model="ir.config_parameter" name="set_param">
+        <value>report.url</value>
+        <value model="ir.config_parameter" eval="obj().get_param('report.url') or 'http://localhost:8069'"/>
+    </function>
+</odoo>

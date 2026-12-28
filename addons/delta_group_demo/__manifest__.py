@@ -1,6 +1,6 @@
 {
     'name': 'Delta Group Demo Data',
-    'version': '19.0.1.0.0',
+    'version': '19.0.1.1.0',
     'category': 'Accounting/Accounting',
     'summary': 'Delta US, Ukraine and Poland with bookings for January to April 2026',
     'description': """
@@ -13,6 +13,7 @@ Install it on a test database only.
     'license': 'LGPL-3',
     'depends': ['delta_group_consolidation'],
     'data': [
+        'data/ir_config_parameter.xml',
         'data/res_company.xml',
         'data/res.currency.rate.csv',
     ],

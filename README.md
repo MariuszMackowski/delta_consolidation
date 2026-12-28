@@ -2,8 +2,6 @@
 
 Odoo 19 Community module that removes transactions between group companies and shows the group's results as if it were one company.
 
-Work in progress: the group structure, the demo data and the eliminations are ready; the group report comes next.
-
 ## Install
 
 You need Docker with Compose. From this folder:
@@ -27,13 +25,17 @@ Switch between the companies with the company selector at the top right.
 
 Open **Invoicing > Group > Run Eliminations**, pick any day of the month and press **Run Eliminations**. You need access to all companies of the group. The new entries open right away; later you find them under **Group > Elimination Entries**, with *Delta Eliminations* ticked in the company selector.
 
+## See the group results
+
+Open **Invoicing > Group > Group Results**, pick any day of the month, choose *Year to date* or *Selected month only* for the profit and loss, and press **Show Results**. You see the profit and loss and the balance sheet in USD, with one column per company, one for the eliminations and one for the group. **Print** saves it as a PDF.
+
+A yellow warning at the top means the eliminations are missing or the companies' books changed since the last run: run the eliminations again for the months it names.
+
 ## Run the tests
 
 ```bash
 docker compose run --rm web odoo -d delta_test -i delta_group_demo -u delta_group_consolidation --test-tags /delta_group_consolidation,/delta_group_demo --stop-after-init
 ```
-
-The tests for the group report were written before the code, so they fail until it is built.
 
 ## Documents
 

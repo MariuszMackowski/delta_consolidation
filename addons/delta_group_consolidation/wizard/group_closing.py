@@ -199,16 +199,11 @@ class DeltaGroupClosing(models.TransientModel):
     def _get_elimination_account(self, code, name, account_type):
         """Find the matching account in the elimination company, or create it."""
         company = self.elimination_company_id
-        if account_type == 'equity_unaffected':  # Odoo allows only one such account in a company.
+        if account := self._find_elimination_account(code, name, account_type):
+            return account
+        if account_type == 'equity_unaffected':
             return company.get_unaffected_earnings_account()
         Account = self.env['account.account'].with_company(company)
-        domain = Domain(Account._check_company_domain(company)) & Domain('account_type', '=', account_type)
-        account = (
-            Account.search(domain & Domain('code', '=', code), limit=1)
-            or Account.search(domain & Domain('name', '=', name), limit=1)
-        )
-        if account:
-            return account
         code_is_taken = Account.with_context(active_test=False).search_count(
             [*Account._check_company_domain(company), ('code', '=', code)], limit=1)
         return Account.create({
@@ -217,6 +212,18 @@ class DeltaGroupClosing(models.TransientModel):
             'account_type': account_type,
             'company_ids': [Command.set(company.ids)],
         })
+
+    def _find_elimination_account(self, code, name, account_type):
+        """Return the elimination company's account for a company's account, empty if there is none."""
+        company = self.elimination_company_id
+        Account = self.env['account.account'].with_company(company)
+        domain = Domain(Account._check_company_domain(company)) & Domain('account_type', '=', account_type)
+        if account_type == 'equity_unaffected':  # Odoo allows only one such account in a company.
+            return Account.search(domain, limit=1)
+        return (
+            Account.search(domain & Domain('code', '=', code), limit=1)
+            or Account.search(domain & Domain('name', '=', name), limit=1)
+        )
 
     # -- Differences ---------------------------------------------------------
 
@@ -324,7 +331,6 @@ class DeltaGroupClosing(models.TransientModel):
         month_end = self._get_month_end()
         year_start = self.elimination_company_id.compute_fiscalyear_dates(month_end)['date_from']
         group_currency = self.elimination_company_id.currency_id
-        earnings_account = company.get_unaffected_earnings_account()
         rows = self.env['account.move.line']._read_group(
             Domain([
                 ('company_id', '=', company.id),
@@ -338,7 +344,8 @@ class DeltaGroupClosing(models.TransientModel):
         for account, partner, day, balance in rows:
             rate_date = month_end if account.internal_group in ('asset', 'liability') else day
             if account.internal_group in ('income', 'expense') and day < year_start:
-                account = earnings_account
+                # Odoo creates this account when it is missing, which a read-only user may not do.
+                account = company.sudo().get_unaffected_earnings_account().sudo(self.env.su)
             balances[account, partner] += company.currency_id._convert(
                 balance, group_currency, company, rate_date, round=False)
         return balances

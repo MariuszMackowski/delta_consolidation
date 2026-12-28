@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <record id="paperformat_group_results" model="report.paperformat">
+        <field name="name">Group Results (landscape)</field>
+        <field name="format">A4</field>
+        <field name="orientation">Landscape</field>
+        <field name="margin_top">20</field>
+        <field name="margin_bottom">15</field>
+        <field name="margin_left">10</field>
+        <field name="margin_right">10</field>
+        <field name="header_spacing">15</field>
+        <field name="dpi">90</field>
+    </record>
+
+    <record id="action_report_group_results" model="ir.actions.report">
+        <field name="name">Group Results</field>
+        <field name="model">delta.group.closing</field>
+        <field name="report_type">qweb-html</field>
+        <field name="report_name">delta_group_consolidation.report_group_results</field>
+        <field name="print_report_name">'Group Results %s' % object.date.strftime('%Y-%m')</field>
+        <field name="paperformat_id" ref="paperformat_group_results"/>
+    </record>
+
+    <template id="report_group_results_amounts">
+        <td t-foreach="amounts" t-as="amount" t-att-class="'text-end text-nowrap' + (' fw-bold' if amount_last else '')">
+            <t t-if="o.currency_id.is_zero(amount)">–</t>
+            <t t-else="" t-out="amount" t-options="{'widget': 'float', 'precision': 2}"/>
+        </td>
+    </template>
+
+    <template id="report_group_results_section">
+        <tr class="table-light">
+            <td t-att-colspan="len(columns) + 2"><strong t-out="title"/></td>
+        </tr>
+        <tr t-foreach="section['rows']" t-as="row">
+            <td class="ps-4"><t t-out="row['code']"/> <t t-out="row['name']"/></td>
+            <t t-call="delta_group_consolidation.report_group_results_amounts">
+                <t t-set="amounts" t-value="row['amounts']"/>
+            </t>
+        </tr>
+        <tr class="fw-bold">
+            <td>Total <t t-out="title"/></td>
+            <t t-call="delta_group_consolidation.report_group_results_amounts">
+                <t t-set="amounts" t-value="section['total']"/>
+            </t>
+        </tr>
+    </template>
+
+    <template id="report_group_results_header">
+        <thead>
+            <tr>
+                <th t-out="o.currency_id.name"/>
+                <th t-foreach="columns" t-as="column" class="text-end">
+                    <t t-if="column.id == o.elimination_company_id.id">Eliminations</t>
+                    <t t-else="" t-out="column.name"/>
+                </th>
+                <th class="text-end">Group</th>
+            </tr>
+        </thead>
+    </template>
+
+    <template id="report_group_results">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="o">
+                <t t-set="company" t-value="o.elimination_company_id.sudo()"/>
+                <t t-call="web.internal_layout">
+                    <t t-set="columns" t-value="o._get_report_columns()"/>
+                    <t t-set="month_end" t-value="o._get_month_end()"/>
+                    <t t-set="income" t-value="o._get_report_section('income')"/>
+                    <t t-set="expense" t-value="o._get_report_section('expense')"/>
+                    <t t-set="asset" t-value="o._get_report_section('asset')"/>
+                    <t t-set="liability" t-value="o._get_report_section('liability')"/>
+                    <t t-set="equity" t-value="o._get_report_section('equity')"/>
+                    <div class="page">
+                        <h2>Group Results</h2>
+                        <div t-if="o.report_warning" class="alert alert-warning" role="alert" t-out="o.report_warning"/>
+
+                        <h4 class="mt-4">
+                            Profit and Loss,
+                            <span t-if="o.period == 'month'" t-out="o._get_month_start()"/>
+                            <span t-else="" t-out="company.compute_fiscalyear_dates(month_end)['date_from']"/>
+                            to <span t-out="month_end"/>
+                        </h4>
+                        <table class="table table-sm" name="profit_and_loss">
+                            <t t-call="delta_group_consolidation.report_group_results_header"/>
+                            <tbody>
+                                <t t-call="delta_group_consolidation.report_group_results_section">
+                                    <t t-set="title">Income</t>
+                                    <t t-set="section" t-value="income"/>
+                                </t>
+                                <t t-call="delta_group_consolidation.report_group_results_section">
+                                    <t t-set="title">Expenses</t>
+                                    <t t-set="section" t-value="expense"/>
+                                </t>
+                                <tr class="table-secondary fw-bold">
+                                    <td>Net Profit</td>
+                                    <t t-call="delta_group_consolidation.report_group_results_amounts">
+                                        <t t-set="amounts" t-value="[sum(pair) for pair in zip(income['total'], expense['total'])]"/>
+                                    </t>
+                                </tr>
+                            </tbody>
+                        </table>
+
+                        <h4 class="mt-4" style="page-break-before: always;">Balance Sheet at <span t-out="month_end"/></h4>
+                        <table class="table table-sm" name="balance_sheet">
+                            <t t-call="delta_group_consolidation.report_group_results_header"/>
+                            <tbody>
+                                <t t-call="delta_group_consolidation.report_group_results_section">
+                                    <t t-set="title">Assets</t>
+                                    <t t-set="section" t-value="asset"/>
+                                </t>
+                                <t t-call="delta_group_consolidation.report_group_results_section">
+                                    <t t-set="title">Liabilities</t>
+                                    <t t-set="section" t-value="liability"/>
+                                </t>
+                                <t t-call="delta_group_consolidation.report_group_results_section">
+                                    <t t-set="title">Equity</t>
+                                    <t t-set="section" t-value="equity"/>
+                                </t>
+                                <tr class="table-secondary fw-bold">
+                                    <td>Total Liabilities and Equity</td>
+                                    <t t-call="delta_group_consolidation.report_group_results_amounts">
+                                        <t t-set="amounts" t-value="[sum(pair) for pair in zip(liability['total'], equity['total'])]"/>
+                                    </t>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <p t-if="o.elimination_entries">Elimination entries: <span t-out="o.elimination_entries"/></p>
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+
+    <record id="view_delta_group_report_form" model="ir.ui.view">
+        <field name="name">delta.group.closing.report.form</field>
+        <field name="model">delta.group.closing</field>
+        <field name="priority">20</field>
+        <field name="arch" type="xml">
+            <form string="Group Results">
+                <p>
+                    Shows the profit and loss and the balance sheet of each company, the eliminations and the group,
+                    all in the group's currency. Run the eliminations for the month first.
+                </p>
+                <group>
+                    <field name="elimination_company_id" options="{'no_create': True, 'no_open': True}"/>
+                    <field name="date"/>
+                    <field name="period" widget="radio"/>
+                </group>
+                <footer>
+                    <button name="action_open_report" type="object" string="Show Results"
+                            class="btn-primary" data-hotkey="q"/>
+                    <button string="Discard" class="btn-secondary" special="cancel" data-hotkey="x"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_delta_group_report" model="ir.actions.act_window">
+        <field name="name">Group Results</field>
+        <field name="res_model">delta.group.closing</field>
+        <field name="view_mode">form</field>
+        <field name="view_id" ref="view_delta_group_report_form"/>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_delta_group_report" name="Group Results" parent="menu_group_consolidation"
+              action="action_delta_group_report"
+              groups="account.group_account_readonly,account.group_account_manager" sequence="30"/>
+</odoo>

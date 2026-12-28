@@ -1,6 +1,6 @@
 {
     'name': 'Delta Group Consolidation',
-    'version': '19.0.1.1.0',
+    'version': '19.0.1.2.0',
     'category': 'Accounting/Accounting',
     'summary': 'Intercompany eliminations and group results',
     'description': """
@@ -16,6 +16,7 @@ of the real companies are never changed.
         'security/ir.model.access.csv',
         'wizard/group_closing_views.xml',
         'views/res_company_views.xml',
+        'report/group_report_views.xml',
     ],
     'assets': {
         'web.assets_backend': ['delta_group_consolidation/static/src/**/*'],
