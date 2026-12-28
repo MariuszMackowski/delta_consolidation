@@ -1,22 +1,13 @@
 from datetime import date
 
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import tagged
 
-MARCH = date(2026, 3, 31)
-APRIL = date(2026, 4, 30)
+from .common import APRIL, MARCH, DemoCase
 
 
 @tagged('post_install', '-at_install')
-class TestDemoBooks(TransactionCase):
+class TestDemoBooks(DemoCase):
     """Each company's own books equal docs/EXPECTED_NUMBERS.md (debit +, credit -)."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.us, cls.ua, cls.pl, cls.elimination = (
-            cls.env.ref(f'delta_group_demo.company_{key}') for key in ('us', 'ua', 'pl', 'elimination')
-        )
-        cls.group_partners = (cls.us | cls.ua | cls.pl).partner_id
 
     def _balances(self, company, day):
         """Non-zero balances by account code, with 'IC' added when the partner is a group company."""

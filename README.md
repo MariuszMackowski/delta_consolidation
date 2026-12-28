@@ -29,6 +29,8 @@ Switch between the companies with the company selector at the top right.
 docker compose run --rm web odoo -d delta_test -i delta_group_demo -u delta_group_consolidation --test-tags /delta_group_consolidation,/delta_group_demo --stop-after-init
 ```
 
+The tests for eliminations and the group report were written before the code, so they fail until those parts are built.
+
 ## Documents
 
 - [Decision note](docs/DECISION_NOTE.md)
