@@ -44,3 +44,4 @@ Where the task does not say, this is what I decided.
 
 25. External sales and costs are settled in cash the same day, except Delta US's March client invoice and supplier bill, which are settled in April.
 26. April has external sales and payroll but no new intercompany invoices, so the effect of the late March bookings is easy to see.
+27. Payroll is the only external cost of Ukraine and Poland; Delta US also has other external costs.
