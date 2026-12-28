@@ -5,10 +5,19 @@ from itertools import combinations
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.fields import Command, Domain
-from odoo.tools import date_utils
+from odoo.tools import SQL, date_utils, format_date
 
 CASH_IN_TRANSIT_CODE = '101800'
 UNEXPLAINED_CODE = '101900'
+ELIMINATED_GROUPS = ('asset', 'liability', 'equity', 'income', 'expense')
+
+# Payments with different references can only be the same when received this long after, or before, sending.
+MAX_DELAY = timedelta(days=31)
+MAX_EARLY = timedelta(days=5)
+# A payment that arrived with at most this share missing has arrived.
+SMALL_SHORTFALL = 0.05
+# Limits how many payments are tried as parts of one combined payment.
+MAX_COMBINED_PAYMENTS = 10
 
 
 class DeltaGroupClosing(models.TransientModel):
@@ -41,6 +50,7 @@ class DeltaGroupClosing(models.TransientModel):
         """Replace the month's elimination entries: one per pair of companies, reversed on the next day."""
         self.ensure_one()
         companies = self._get_group_companies()
+        self._lock_group()
         elimination_company = self.elimination_company_id
         # Every company of the group is needed, also those not ticked in the company selector.
         closing = self.with_context(allowed_company_ids=(elimination_company | companies).ids)
@@ -86,6 +96,15 @@ class DeltaGroupClosing(models.TransientModel):
                 ", ".join(missing.mapped('name')),
             ))
         return companies.sudo(self.env.su)
+
+    def _lock_group(self):
+        """Let only one run per group proceed at a time, or both would post the same eliminations.
+
+        An update instead of `FOR UPDATE`: a run that waited then fails and Odoo retries it, so that it
+        sees the entries of the first run. With only a lock it would continue without seeing them.
+        """
+        self.env.cr.execute(SQL(
+            "UPDATE res_company SET write_date = write_date WHERE id = %s", self.elimination_company_id.id))
 
     def _get_elimination_journal(self):
         """Return the journal for the entries, or stop if the month is locked.
@@ -228,18 +247,24 @@ class DeltaGroupClosing(models.TransientModel):
     # -- Differences ---------------------------------------------------------
 
     def _prepare_difference_lines(self, company, other_company, difference):
-        """Split what does not match into cash in transit and a visible unexplained rest."""
-        in_transit = (
-            self._get_cash_in_transit(company, other_company)
-            + self._get_cash_in_transit(other_company, company)
-        )
-        currency = self.elimination_company_id.currency_id
         return [
             {
                 'name': name,
                 'account_id': self._get_elimination_account(code, name, 'asset_current').id,
-                'balance': currency.round(amount),
+                'balance': amount,
             }
+            for code, name, amount in self._split_difference(company, other_company, difference)
+        ]
+
+    def _split_difference(self, company, other_company, difference):
+        """Split what does not match into cash in transit and a visible unexplained rest.
+
+        Return a list of (account code, name, amount), without zero amounts.
+        """
+        in_transit = self._get_cash_in_transit(company, other_company)
+        currency = self.elimination_company_id.currency_id
+        return [
+            (code, name, currency.round(amount))
             for code, name, amount in (
                 (CASH_IN_TRANSIT_CODE, _("Cash in Transit"), in_transit),
                 (UNEXPLAINED_CODE, _("Unexplained Difference"), difference - in_transit),
@@ -247,74 +272,166 @@ class DeltaGroupClosing(models.TransientModel):
             if not currency.is_zero(amount)
         ]
 
-    def _get_cash_in_transit(self, sender, receiver):
-        """Total sent this month by `sender` that `receiver` has not recorded by the month end.
+    def _get_cash_in_transit(self, company, other_company):
+        """Total one company sent the other this month that is not recorded there by the month end.
 
         Older missing payments are not a timing difference, so they stay unexplained.
         """
-        sent = [(date, ref, -amount) for date, ref, amount in self._get_payments(sender, receiver) if amount < 0]
-        received = [payment for payment in self._get_payments(receiver, sender) if payment[2] > 0]
-        # One payment may be booked in parts on the other side, so compare totals per reference first.
-        sent_totals, received_totals = self._get_totals_by_reference(sent), self._get_totals_by_reference(received)
-        settled = {
-            ref for ref, total in sent_totals.items()
-            if ref and self.elimination_company_id.currency_id.compare_amounts(total, received_totals[ref]) == 0
-        }
-        sent = [payment for payment in sent if payment[1] not in settled]
-        received = [payment for payment in received if payment[1] not in settled]
-        # Then the best evidence first. Reference alone covers bank fees, amount alone covers different references.
-        for get_key in (
-            lambda date, ref, amount: ref and (ref, amount),
-            lambda date, ref, amount: ref,
-            lambda date, ref, amount: amount,
-        ):
-            sent, received = self._drop_matching_payments(sent, received, get_key)
+        sent, received = self._split_by_direction(self._get_payments(company, other_company))
+        other_sent, other_received = self._split_by_direction(self._get_payments(other_company, company))
+        sent, other_received = self._drop_matching_payments(sent, other_received)
+        other_sent, received = self._drop_matching_payments(other_sent, received)
+        # Money that came back to its sender, such as a payment refused by the bank, is not on its way.
+        sent, _rest = self._drop_matching_payments(sent, received)
+        other_sent, _rest = self._drop_matching_payments(other_sent, other_received)
         month_start = date_utils.start_of(self._get_month_end(), 'month')
-        return sum(amount for date, _ref, amount in sent if date >= month_start)
+        return sum(amount for date, _ref, amount in sent + other_sent if date >= month_start)
 
     @api.model
-    def _get_totals_by_reference(self, payments):
-        totals = defaultdict(float)
-        for _date, ref, amount in payments:
-            totals[ref] += amount
-        return totals
+    def _split_by_direction(self, payments):
+        """Return the payments sent and those received, both with positive amounts."""
+        return (
+            [(date, ref, -amount) for date, ref, amount in payments if amount < 0],
+            [payment for payment in payments if payment[2] > 0],
+        )
+
+    def _drop_matching_payments(self, sent, received):
+        """Return what is left of both lists after removing payments found in both, best evidence first."""
+        for same_reference in (True, False):
+            sent, received = self._drop_equal_payments(sent, received, same_reference)
+            sent, received = self._drop_combined_payments(sent, received, same_reference)
+            if same_reference:
+                sent, received = self._drop_partial_payments(sent, received)
+        return sent, received
 
     @api.model
-    def _drop_matching_payments(self, sent, received, get_key):
-        """Pair payments with the same key one to one, oldest first, and return those left on each side."""
-        candidates = defaultdict(list)
-        for payment in received:
-            candidates[get_key(*payment)].append(payment)
-        unmatched = []
-        for payment in sent:
-            key = get_key(*payment)
-            if key and candidates[key]:
-                candidates[key].pop(0)
-            else:
+    def _is_possible_match(self, sent, received, same_reference):
+        """Without a common reference, only the dates tell whether two payments can be the same."""
+        (sent_date, sent_ref, _sent_amount), (received_date, received_ref, _received_amount) = sent, received
+        if same_reference:
+            return bool(sent_ref) and sent_ref == received_ref
+        return -MAX_EARLY <= received_date - sent_date <= MAX_DELAY
+
+    @api.model
+    def _get_match_order(self, sent, received):
+        """Sort the most likely matches first: received after it was sent, and soon.
+
+        Otherwise a lost payment would be matched with the receipt of a later one.
+        """
+        return received[0] < sent[0], abs(received[0] - sent[0])
+
+    def _get_possible_matches(self, sent, received, same_reference):
+        """Return the positions (in sent, in received) of payments that can be the same, likely ones first."""
+        return sorted(
+            (
+                (i, j)
+                for i, sent_payment in enumerate(sent)
+                for j, received_payment in enumerate(received)
+                if self._is_possible_match(sent_payment, received_payment, same_reference)
+            ),
+            key=lambda pair: self._get_match_order(sent[pair[0]], received[pair[1]]),
+        )
+
+    def _drop_equal_payments(self, sent, received, same_reference):
+        """Match payments of the same amount one to one."""
+        currency = self.elimination_company_id.currency_id
+        matched_sent, matched_received = set(), set()
+        for i, j in self._get_possible_matches(sent, received, same_reference):
+            if (
+                i not in matched_sent and j not in matched_received
+                and currency.compare_amounts(sent[i][2], received[j][2]) == 0
+            ):
+                matched_sent.add(i)
+                matched_received.add(j)
+        return (
+            [payment for i, payment in enumerate(sent) if i not in matched_sent],
+            [payment for j, payment in enumerate(received) if j not in matched_received],
+        )
+
+    def _drop_combined_payments(self, sent, received, same_reference):
+        """Match payments that one of the companies booked as one and the other in several parts."""
+        def can_match(sent_payment, received_payment):
+            return self._is_possible_match(sent_payment, received_payment, same_reference)
+
+        sent, received = self._drop_parts(sent, received, can_match, self._get_match_order)
+        received, sent = self._drop_parts(
+            received, sent,
+            lambda payment, part: can_match(part, payment),
+            lambda payment, part: self._get_match_order(part, payment),
+        )
+        return sent, received
+
+    def _drop_parts(self, payments, parts, can_match, get_order):
+        """Remove payments equal to the sum of several parts, together with those parts."""
+        currency = self.elimination_company_id.currency_id
+        unmatched, parts = [], list(parts)
+        for payment in payments:
+            candidates = sorted(
+                (part for part in parts if can_match(payment, part)),
+                key=lambda part: get_order(payment, part),
+            )[:MAX_COMBINED_PAYMENTS]
+            combined = next((
+                combination
+                for size in range(2, len(candidates) + 1)
+                for combination in combinations(candidates, size)
+                if currency.compare_amounts(sum(part[2] for part in combination), payment[2]) == 0
+            ), None)
+            if combined is None:
                 unmatched.append(payment)
-        return unmatched, sorted(payment for payments in candidates.values() for payment in payments)
+                continue
+            for part in combined:
+                parts.remove(part)
+        return unmatched, parts
+
+    def _drop_partial_payments(self, sent, received):
+        """Match payments with the same reference but another amount, and keep the part that is missing.
+
+        A small missing part is a bank fee or a rate difference: nothing is on its way any more.
+        """
+        currency = self.elimination_company_id.currency_id
+        left_sent, left_received = ([payment[2] for payment in payments] for payments in (sent, received))
+        for i, j in self._get_possible_matches(sent, received, same_reference=True):
+            matched = min(left_sent[i], left_received[j])
+            left_sent[i] -= matched
+            left_received[j] -= matched
+        return tuple(
+            [
+                (date, ref, currency.round(left))
+                for (date, ref, amount), left in zip(payments, lefts)
+                if left == amount or left > amount * SMALL_SHORTFALL
+            ]
+            for payments, lefts in ((sent, left_sent), (received, left_received))
+        )
 
     def _get_payments(self, company, partner_company):
         """Return (date, reference, amount) of the company's payments with the other one, oldest first.
 
-        Amounts are in group currency, positive when money came in. Entries that only move money
-        between liquidity accounts (such as a bank statement line clearing a payment) add up to zero.
+        Amounts are in group currency, positive when money came in. They are taken from what was booked
+        with the other company against the bank, because the bank line itself may have no partner.
+        Entries that only move money between liquidity accounts have no such lines.
         """
         group_currency = self.elimination_company_id.currency_id
-        lines = self.env['account.move.line'].search([
+        lines = self.env['account.move.line'].search(Domain([
             ('company_id', '=', company.id),
             ('parent_state', '=', 'posted'),
             ('date', '<=', self._get_month_end()),
-            ('partner_id.commercial_partner_id', '=', partner_company.partner_id.commercial_partner_id.id),
-            ('account_id', 'in', self._get_liquidity_accounts(company).ids),
-        ])
+            ('account_id.internal_group', 'in', ELIMINATED_GROUPS),
+            ('move_id.line_ids.account_id', 'in', self._get_liquidity_accounts(company).ids),
+        ]) & self._get_intercompany_domain(company, partner_company))
         payments = []
         for move, move_lines in lines.grouped('move_id').items():
-            amount = group_currency.round(sum(
-                line.amount_currency if line.currency_id == group_currency
-                else company.currency_id._convert(line.balance, group_currency, company, line.date, round=False)
-                for line in move_lines
-            ))
+            settled = profit_and_loss = 0
+            for line in move_lines:
+                amount = -line.amount_currency if line.currency_id == group_currency else -company.currency_id._convert(
+                    line.balance, group_currency, company, line.date, round=False)
+                if line.account_id.internal_group in ('income', 'expense'):
+                    profit_and_loss += amount
+                else:
+                    settled += amount
+            # A discount makes the payment smaller than the settled balance. A bank fee is paid on top
+            # of it, but the other company does not wait for that.
+            is_fee = settled * profit_and_loss > 0
+            amount = group_currency.round(settled if is_fee else settled + profit_and_loss)
             if amount:
                 payments.append((move.date, move.ref or move.statement_line_id.payment_ref or '', amount))
         return sorted(payments)
@@ -336,10 +453,12 @@ class DeltaGroupClosing(models.TransientModel):
                 ('company_id', '=', company.id),
                 ('parent_state', '=', 'posted'),
                 ('date', '<=', month_end),
-                ('account_id.internal_group', 'in', ('asset', 'liability', 'equity', 'income', 'expense')),
+                ('account_id.internal_group', 'in', ELIMINATED_GROUPS),
             ]) & Domain(domain),
             ['account_id', 'partner_id', 'date:day'], ['balance:sum'],
         )
+        if rows:
+            self._check_exchange_rate(company, min(day for _account, _partner, day, _balance in rows))
         balances = defaultdict(float)
         for account, partner, day, balance in rows:
             rate_date = month_end if account.internal_group in ('asset', 'liability') else day
@@ -349,3 +468,30 @@ class DeltaGroupClosing(models.TransientModel):
             balances[account, partner] += company.currency_id._convert(
                 balance, group_currency, company, rate_date, round=False)
         return balances
+
+    def _check_exchange_rate(self, company, day):
+        """Stop if there is no rate for `day`, because Odoo would silently use a later one or 1.
+
+        The currency all rates are based on often has no rates itself, or only a later one of 1.
+        That is fine, as long as the other currency has a real one.
+        """
+        currencies = company.currency_id | self.elimination_company_id.currency_id
+        if len(currencies) == 1:
+            return
+        Rate = self.env['res.currency.rate']
+        rates, is_guessed = Rate, False
+        for currency in currencies:
+            domain = Domain('currency_id', '=', currency.id) & Domain('company_id', 'in', (False, company.root_id.id))
+            rate = Rate.search(domain & Domain('name', '<=', day), order='company_id, name desc', limit=1)
+            # Odoo would use the first later rate, which is only right for the currency the rates are based on.
+            is_guessed |= not rate and bool(Rate.search_count(domain & Domain('rate', '!=', 1), limit=1))
+            rates |= rate
+        is_known = len(rates) == 2 or (len(rates) == 1 and rates.rate != 1)
+        if is_guessed or not is_known:
+            raise UserError(_(
+                "There is no exchange rate between %(currency)s and %(group_currency)s for %(date)s. "
+                "Add it before you continue.",
+                currency=company.currency_id.name,
+                group_currency=self.elimination_company_id.currency_id.name,
+                date=format_date(self.env, day),
+            ))

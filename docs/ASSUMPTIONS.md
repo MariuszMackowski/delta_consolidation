@@ -22,7 +22,7 @@ Where the task does not say, this is what I decided.
 11. Intercompany services are expensed by Delta US when booked, so no unrealised profit is left in inventory or assets.
 12. The loan is interest-free, long-term, and not repaid during the period.
 13. Intercompany invoices carry no VAT, and tax lines are never eliminated because that tax is owed to the state; tax and payroll contributions are left out of the demo data.
-14. Both companies use the same reference for a payment; if they do not, payments are matched by amount.
+14. Both companies use the same reference for a payment; if they do not, payments are matched by amount when received within 31 days, also when one side booked several payments as one. A payment that came back to its sender, or arrived with at most 5% missing, is not in transit.
 15. Bank fees are booked without a group company as partner; otherwise they appear as an unexplained difference.
 
 **Cut-off differences**
@@ -34,7 +34,7 @@ Where the task does not say, this is what I decided.
 
 **Currency**
 
-20. Exchange rates are fictional round numbers, entered as standard Odoo currency rates.
+20. Exchange rates are fictional round numbers, entered as standard Odoo currency rates; the module refuses to run when a rate is missing for the date of a booking.
 21. Profit and loss is translated at the rate on each transaction's date (IAS 21.39), not at a monthly average.
 22. Assets and liabilities are translated at the month-end rate, share capital at its historical rate; the remainder is shown as a translation difference in equity (CTA).
 23. Each company revalues its open USD balances at month end and reverses that on the first day of the next month.

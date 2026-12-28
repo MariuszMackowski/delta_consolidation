@@ -1,6 +1,6 @@
 {
     'name': 'Delta Group Demo Data',
-    'version': '19.0.1.1.0',
+    'version': '19.0.1.2.0',
     'category': 'Accounting/Accounting',
     'summary': 'Delta US, Ukraine and Poland with bookings for January to April 2026',
     'description': """

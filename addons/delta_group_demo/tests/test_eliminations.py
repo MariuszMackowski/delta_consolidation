@@ -1,9 +1,13 @@
 from datetime import date
 from unittest.mock import patch
 
+from psycopg2.errors import LockNotAvailable
+
 from odoo import Command
 from odoo.exceptions import UserError
+from odoo.sql_db import db_connect
 from odoo.tests import new_test_user, tagged
+from odoo.tools import mute_logger
 
 from .common import APRIL, MARCH, DemoCase
 
@@ -171,6 +175,34 @@ class TestEliminations(DemoCase):
             if round(sum(lines.mapped('balance')), 2)
         })
 
+    def test_missing_exchange_rate_is_refused(self):
+        """Odoo would silently use a later rate, or 1 when the currency has no rates at all."""
+        rates = self.env['res.currency.rate'].search([('currency_id', '=', self.pl.currency_id.id)])
+        for case, removed in (
+            ("first rate is too late", rates.filtered(lambda rate: rate.name < MARCH)),
+            ("no rates at all", rates),
+        ):
+            with self.subTest(case=case):
+                removed.exists().unlink()
+                with self.assertRaisesRegex(UserError, "no exchange rate between PLN and USD"):
+                    self._run_eliminations(MARCH)
+
+    def test_later_rate_of_the_base_currency_is_not_a_missing_rate(self):
+        """Rates are based on USD, so it is always 1, also before its first rate."""
+        self.env['res.currency.rate'].create({
+            'currency_id': self.elimination.currency_id.id, 'company_id': False, 'name': MARCH, 'rate': 1,
+        })
+        self.assertEqual(len(self._run_eliminations(MARCH)), 2)
+
+    def test_second_run_at_the_same_time_has_to_wait(self):
+        """Otherwise two users would both post the eliminations of the same month."""
+        self._run_eliminations(MARCH)
+        # A real second connection: the test cursor is shared by everything in this test.
+        with db_connect(self.env.cr.dbname).cursor() as other_cr, mute_logger('odoo.sql_db'):
+            with self.assertRaises(LockNotAvailable):
+                other_cr.execute(
+                    "SELECT id FROM res_company WHERE id = %s FOR NO KEY UPDATE NOWAIT", [self.elimination.id])
+
     def test_group_with_a_branch_is_refused(self):
         self.env['res.company'].create({'name': "Delta US Branch", 'parent_id': self.us.id})
         with self.assertRaisesRegex(UserError, "Delta US Branch"):
@@ -200,7 +232,7 @@ class TestEliminations(DemoCase):
             self.env, 'group_accountant', groups='account.group_account_manager',
             company_id=self.elimination.id, company_ids=[Command.set((self.elimination | self.us | self.ua).ids)],
         )
-        closing = self._closing(MARCH).with_user(user)
+        closing = self.env['delta.group.closing'].with_user(user).with_company(self.elimination).create({'date': MARCH})
         with self.assertRaisesRegex(UserError, "Delta Poland"):
             closing.action_run_eliminations()
 

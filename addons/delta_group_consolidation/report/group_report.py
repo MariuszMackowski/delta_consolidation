@@ -1,5 +1,5 @@
 from datetime import timedelta
-from itertools import permutations
+from itertools import combinations
 
 from odoo import _, fields, models
 from odoo.fields import Command, Domain
@@ -29,12 +29,14 @@ class DeltaGroupClosing(models.TransientModel):
         companies = self._get_group_companies() | self.elimination_company_id
         # Every company of the group is needed, also those not ticked in the company selector.
         report = self.with_context(allowed_company_ids=companies.ids)
+        # The parent was normally created first, so a shared row gets its code and name.
+        lines = [
+            line for company in companies.with_env(report.env).sorted('id')
+            for line in report._prepare_report_lines(company)
+        ]
+        report._set_account_codes(lines)
         report.write({
-            'report_line_ids': [
-                Command.clear(),
-                *(Command.create(line) for company in companies.with_env(report.env)
-                  for line in report._prepare_report_lines(company)),
-            ],
+            'report_line_ids': [Command.clear(), *(Command.create(line) for line in lines)],
             'report_warning': report._get_report_warning(),
             'elimination_entries': ", ".join(report._get_elimination_entries().sorted('name').mapped('name')),
         })
@@ -74,10 +76,7 @@ class DeltaGroupClosing(models.TransientModel):
         ]
 
     def _prepare_account_lines(self, company, domain):
-        """Return one line per account, rounded, so that the totals are the sum of what is shown.
-
-        An account is shown under the code its eliminations are booked on, so both are on the same row.
-        """
+        """Return one line per account, rounded, so that the totals are the sum of what is shown."""
         totals = {}
         for (account, _partner), balance in self._get_translated_balances(company, Domain(domain)).items():
             totals[account] = totals.get(account, 0) + balance
@@ -85,16 +84,50 @@ class DeltaGroupClosing(models.TransientModel):
             {
                 'company_id': company.id,
                 'section': account.internal_group,
-                'account_code': (
-                    self._get_matching_account(company, account).with_company(self.elimination_company_id).code
-                    or account.with_company(company).code
-                ),
+                'account_id': account.id,
                 'name': account.name,
                 'amount': self.currency_id.round(
                     balance if account.internal_group in DEBIT_SECTIONS else -balance),
             }
             for account, balance in totals.items()
         ]
+
+    def _set_account_codes(self, lines):
+        """Give the lines of the same account in different companies the same code, so they share a row.
+
+        An account is shown under the code its eliminations are booked on. Accounts the elimination
+        company does not have are matched with those of the other companies, by code and then by name.
+        """
+        codes, names = {}, {}  # (type, code or name): code of the row
+        used = set()  # (company, code of the row), so that two accounts of one company are not added up
+        unmatched = []
+
+        def assign(line, company, account, row_code):
+            line['account_code'] = row_code
+            used.add((company, row_code))
+            codes.setdefault((account.account_type, account.with_company(company).code), row_code)
+            names.setdefault((account.account_type, account.name), row_code)
+
+        for line in lines:
+            if not line.get('account_id'):
+                continue
+            company = self.env['res.company'].browse(line['company_id'])
+            account = self.env['account.account'].browse(line['account_id'])
+            match = self._get_matching_account(company, account)
+            if match:
+                assign(line, company, account, match.with_company(self.elimination_company_id).code)
+            else:
+                unmatched.append((line, company, account))
+        used.update((company, account.with_company(company).code) for _line, company, account in unmatched)
+        for line, company, account in unmatched:
+            own_code = account.with_company(company).code
+            row_code = (
+                codes.get((account.account_type, own_code))
+                or names.get((account.account_type, account.name))
+            )
+            if not row_code or (company, row_code) in used:
+                row_code = own_code
+            assign(line, company, account, row_code)
 
     def _get_matching_account(self, company, account):
         return self._find_elimination_account(
@@ -150,16 +183,26 @@ class DeltaGroupClosing(models.TransientModel):
         """Compare the posted entries with what a run would remove now."""
         currency = self.elimination_company_id.currency_id
         companies = self._get_group_companies().with_env(self.env)
-        expected = sorted(
-            (self._get_matching_account(company, account).id, partner.id, -currency.round(balance))
-            for company, other_company in permutations(companies, 2)
-            for (account, partner), balance in self._get_translated_balances(
-                company, self._get_intercompany_domain(company, other_company)).items()
-            if not currency.is_zero(balance)
+        expected = []
+        for company, other_company in combinations(companies, 2):
+            lines = [
+                (self._get_matching_account(booking_company, account).id, partner.id, -currency.round(balance))
+                for booking_company, partner_company in ((company, other_company), (other_company, company))
+                for (account, partner), balance in self._get_translated_balances(
+                    booking_company, self._get_intercompany_domain(booking_company, partner_company)).items()
+                if not currency.is_zero(balance)
+            ]
+            difference = -sum(balance for _account, _partner, balance in lines)
+            # The split can change while the balances stay the same, for example when a payment gets another date.
+            expected += lines + [
+                (self._find_elimination_account(code, name, 'asset_current').id, False, amount)
+                for code, name, amount in self._split_difference(company, other_company, difference)
+            ]
+        expected.sort()
+        posted = sorted(
+            (line.account_id.id, line.partner_id.id, line.balance)
+            for line in self._get_elimination_entries().line_ids
         )
-        # Lines without a partner only explain a difference.
-        posted_lines = self._get_elimination_entries().line_ids.filtered('partner_id')
-        posted = sorted((line.account_id.id, line.partner_id.id, line.balance) for line in posted_lines)
         return len(expected) == len(posted) and all(
             key == posted_key and currency.compare_amounts(balance, posted_balance) == 0
             for (*key, balance), (*posted_key, posted_balance) in zip(expected, posted)
@@ -211,7 +254,8 @@ class DeltaGroupReportLine(models.TransientModel):
         ],
         required=True,
     )
-    account_code = fields.Char()
+    account_id = fields.Many2one('account.account')
+    account_code = fields.Char(help="Code of the row, which can differ from the code in the company itself.")
     name = fields.Char(required=True)
     currency_id = fields.Many2one(related='closing_id.currency_id')
     amount = fields.Monetary(help="In group currency. Costs are negative, everything else is positive.")
