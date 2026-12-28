@@ -2,7 +2,7 @@
 
 Odoo 19 Community module that removes transactions between group companies and shows the group's results as if it were one company.
 
-Work in progress: the group structure and the demo data are ready; eliminations and the group report come next.
+Work in progress: the group structure, the demo data and the eliminations are ready; the group report comes next.
 
 ## Install
 
@@ -23,13 +23,17 @@ Open http://localhost:8069/web?db=delta and log in as `admin` / `admin`. If port
 
 Switch between the companies with the company selector at the top right.
 
+## Run the eliminations
+
+Open **Invoicing > Group > Run Eliminations**, pick any day of the month and press **Run Eliminations**. You need access to all companies of the group. The new entries open right away; later you find them under **Group > Elimination Entries**, with *Delta Eliminations* ticked in the company selector.
+
 ## Run the tests
 
 ```bash
 docker compose run --rm web odoo -d delta_test -i delta_group_demo -u delta_group_consolidation --test-tags /delta_group_consolidation,/delta_group_demo --stop-after-init
 ```
 
-The tests for eliminations and the group report were written before the code, so they fail until those parts are built.
+The tests for the group report were written before the code, so they fail until it is built.
 
 ## Documents
 

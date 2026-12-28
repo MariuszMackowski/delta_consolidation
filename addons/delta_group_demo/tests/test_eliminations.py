@@ -1,7 +1,9 @@
 from datetime import date
+from unittest.mock import patch
 
 from odoo import Command
-from odoo.tests import tagged
+from odoo.exceptions import UserError
+from odoo.tests import new_test_user, tagged
 
 from .common import APRIL, MARCH, DemoCase
 
@@ -39,15 +41,24 @@ class TestEliminations(DemoCase):
 
     def _write_off_debt_to_poland(self, amount):
         """Delta US lowers what it owes Poland on 31 March; Poland knows nothing about it."""
-        accounts = self.env['account.chart.template'].with_company(self.us)
+        income = self.env['account.chart.template'].with_company(self.us).ref('other_income')
+        self._lower_debt_to_poland(amount, MARCH, income)
+
+    def _pay_poland_without_receipt(self, amount, day):
+        bank = self.env['account.journal'].search([('company_id', '=', self.us.id), ('type', '=', 'bank')], limit=1)
+        self._lower_debt_to_poland(amount, day, bank.default_account_id, credit_partner=self.pl.partner_id)
+
+    def _lower_debt_to_poland(self, amount, day, credit_account, credit_partner=None):
+        payable = self.env['account.chart.template'].with_company(self.us).ref('payable')
         self.env['account.move'].with_company(self.us).create({
             'move_type': 'entry',
-            'date': MARCH,
+            'date': day,
             'line_ids': [
+                Command.create({'account_id': payable.id, 'partner_id': self.pl.partner_id.id, 'debit': amount}),
                 Command.create({
-                    'account_id': accounts.ref('payable').id, 'partner_id': self.pl.partner_id.id, 'debit': amount,
+                    'account_id': credit_account.id, 'credit': amount,
+                    'partner_id': credit_partner.id if credit_partner else False,
                 }),
-                Command.create({'account_id': accounts.ref('other_income').id, 'credit': amount}),
             ],
         }).action_post()
 
@@ -116,3 +127,90 @@ class TestEliminations(DemoCase):
             {code: amounts.get(code) for code in (PAYABLE, CASH_IN_TRANSIT, UNEXPLAINED)},
             {PAYABLE: 43_700, CASH_IN_TRANSIT: 20_000, UNEXPLAINED: 300},
         )
+
+    def test_payment_still_missing_a_month_later_is_unexplained(self):
+        """A payment is in transit for days, not weeks: after that Finance has to look for it."""
+        self._pay_poland_without_receipt(5_000, date(2026, 3, 20))
+        march = self._amounts(self._entry_for(self._run_eliminations(MARCH), self.pl))
+        april = self._amounts(self._entry_for(self._run_eliminations(APRIL), self.pl))
+        self.assertEqual((march.get(CASH_IN_TRANSIT), march.get(UNEXPLAINED)), (25_000, None))
+        self.assertEqual((april.get(CASH_IN_TRANSIT), april.get(UNEXPLAINED)), (None, 5_000))
+
+    def test_payment_booked_in_two_parts_is_not_in_transit(self):
+        """Delta US pays the same reference in two parts; Poland records one receipt."""
+        closing = self._closing(MARCH)
+        with patch.object(type(closing), '_get_payments', autospec=True, side_effect=lambda _self, company, _partner: (
+            [(MARCH, 'PAY/1', -12_000), (MARCH, 'PAY/1', -8_000)] if company == self.us
+            else [(MARCH, 'PAY/1', 20_000)]
+        )):
+            self.assertEqual(closing._get_cash_in_transit(self.us, self.pl), 0)
+
+    def test_new_year_starts_with_a_clean_profit(self):
+        """Last year's intercompany profit moves to equity; everything else stays as in December."""
+        income = self.env['account.chart.template'].with_company(self.us).ref('other_income')
+        self._lower_debt_to_poland(300, date(2026, 12, 15), income, credit_partner=self.pl.partner_id)
+        december = self._entry_for(self._run_eliminations(date(2026, 12, 31)), self.pl)
+        january = self._entry_for(self._run_eliminations(date(2027, 1, 31)), self.pl)
+
+        profit = december.line_ids.filtered(lambda line: line.account_id.internal_group in ('income', 'expense'))
+        self.assertEqual(sum(profit.mapped('balance')), 300)
+        expected = self._amounts(december)
+        for account in profit.account_id.with_company(self.elimination):
+            del expected[account.code]
+        earnings = self.elimination.get_unaffected_earnings_account().with_company(self.elimination)
+        self.assertEqual(self._amounts(january), {**expected, earnings.code: 300})
+
+    def test_december_reversal_leaves_nothing_behind(self):
+        moves = self._run_eliminations(date(2026, 12, 31))
+        balance_sheet = (moves | moves.reversal_move_ids).line_ids.filtered(
+            lambda line: line.account_id.internal_group not in ('income', 'expense')
+            and line.account_id.account_type != 'equity_unaffected')
+        self.assertFalse(sum(balance_sheet.mapped('balance')))
+        self.assertFalse({
+            account: lines for account, lines in balance_sheet.grouped('account_id').items()
+            if round(sum(lines.mapped('balance')), 2)
+        })
+
+    def test_group_with_a_branch_is_refused(self):
+        self.env['res.company'].create({'name': "Delta US Branch", 'parent_id': self.us.id})
+        with self.assertRaisesRegex(UserError, "Delta US Branch"):
+            self._run_eliminations(MARCH)
+
+    def test_secured_journal_is_not_used(self):
+        """Secured entries can never be replaced, so running again would fail."""
+        self.env['account.journal'].search([
+            ('company_id', '=', self.elimination.id), ('type', '=', 'general'),
+        ]).restrict_mode_hash_table = True
+        with self.assertRaisesRegex(UserError, "secured"):
+            self._run_eliminations(MARCH)
+
+    def test_any_day_of_the_month_closes_the_whole_month(self):
+        self._closing(date(2026, 3, 10)).action_run_eliminations()
+        entries = self.env['account.move'].search([('group_elimination_date', '=', MARCH)], order='date')
+        self.assertEqual(entries.mapped('date'), [MARCH] * 2 + [date(2026, 4, 1)] * 2)
+
+    def test_locked_month_is_refused(self):
+        self.elimination.fiscalyear_lock_date = MARCH
+        with self.assertRaisesRegex(UserError, "locked"):
+            self._run_eliminations(MARCH)
+
+    def test_user_needs_access_to_the_whole_group(self):
+        """Otherwise the eliminations of the hidden company would silently be missing."""
+        user = new_test_user(
+            self.env, 'group_accountant', groups='account.group_account_manager',
+            company_id=self.elimination.id, company_ids=[Command.set((self.elimination | self.us | self.ua).ids)],
+        )
+        closing = self._closing(MARCH).with_user(user)
+        with self.assertRaisesRegex(UserError, "Delta Poland"):
+            closing.action_run_eliminations()
+
+    def test_finance_user_can_run_eliminations(self):
+        user = new_test_user(
+            self.env, 'group_accountant', groups='account.group_account_manager', company_id=self.elimination.id,
+            company_ids=[Command.set((self.elimination | self.us | self.ua | self.pl).ids)],
+        )
+        self.env['delta.group.closing'].with_user(user).with_company(self.elimination).create({
+            'date': MARCH,
+        }).action_run_eliminations()
+        entries = self.env['account.move'].search([('group_elimination_date', '=', MARCH), ('date', '=', MARCH)])
+        self.assertEqual(entries.mapped('state'), ['posted'] * 2)

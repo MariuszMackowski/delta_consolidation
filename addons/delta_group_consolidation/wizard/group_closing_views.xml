@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <record id="action_elimination_entries" model="ir.actions.act_window">
+        <field name="name">Elimination Entries</field>
+        <field name="res_model">account.move</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_id" ref="account.view_move_tree"/>
+        <field name="search_view_id" ref="account.view_account_move_filter"/>
+        <field name="domain">[('group_elimination_date', '!=', False)]</field>
+        <field name="context">{'search_default_posted': 1}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No elimination entries</p>
+            <p>Select the elimination company at the top right, or run the eliminations for a month.</p>
+        </field>
+    </record>
+
+    <record id="view_delta_group_closing_form" model="ir.ui.view">
+        <field name="name">delta.group.closing.form</field>
+        <field name="model">delta.group.closing</field>
+        <field name="arch" type="xml">
+            <form string="Group Eliminations">
+                <p>
+                    Creates one elimination entry for each pair of group companies, dated the last day of the month
+                    and reversed on the next day. Entries from an earlier run for the same month are replaced.
+                </p>
+                <group>
+                    <field name="elimination_company_id" options="{'no_create': True, 'no_open': True}"/>
+                    <field name="date"/>
+                </group>
+                <footer>
+                    <button name="action_run_eliminations" type="object" string="Run Eliminations"
+                            class="btn-primary" data-hotkey="q"/>
+                    <button string="Discard" class="btn-secondary" special="cancel" data-hotkey="x"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_delta_group_closing" model="ir.actions.act_window">
+        <field name="name">Group Eliminations</field>
+        <field name="res_model">delta.group.closing</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_group_consolidation" name="Group" parent="account.menu_finance" sequence="5">
+        <menuitem id="menu_delta_group_closing" name="Run Eliminations" action="action_delta_group_closing"
+                  groups="account.group_account_manager" sequence="10"/>
+        <menuitem id="menu_elimination_entries" name="Elimination Entries" action="action_elimination_entries"
+                  groups="account.group_account_readonly,account.group_account_manager" sequence="20"/>
+    </menuitem>
+</odoo>

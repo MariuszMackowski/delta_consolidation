@@ -1,6 +1,6 @@
 {
     'name': 'Delta Group Consolidation',
-    'version': '19.0.1.0.0',
+    'version': '19.0.1.1.0',
     'category': 'Accounting/Accounting',
     'summary': 'Intercompany eliminations and group results',
     'description': """
@@ -13,7 +13,12 @@ of the real companies are never changed.
     'license': 'LGPL-3',
     'depends': ['account'],
     'data': [
+        'security/ir.model.access.csv',
+        'wizard/group_closing_views.xml',
         'views/res_company_views.xml',
     ],
+    'assets': {
+        'web.assets_backend': ['delta_group_consolidation/static/src/**/*'],
+    },
     'installable': True,
 }
