@@ -198,6 +198,7 @@ if __name__ == "__main__":
     for company in CURRENCY:
         assert sum(e[3] for e in entries if e[0] == company) == 0
     standalone(3)
+    standalone(4)
     march = report(3)
     april = report(4)
     print("### Group result for April alone\n")

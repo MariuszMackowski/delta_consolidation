@@ -58,6 +58,24 @@ Each rate applies until the next date.
 | IC loan payable | – | -8,600,000.00 | – |
 | Share capital | -500,000.00 | -2,000,000.00 | -100,000.00 |
 
+### Standalone books at 2026-04-30, own currency (credit balances negative)
+
+| Account | US (USD) | UA (UAH) | PL (PLN) |
+|---|---:|---:|---:|
+| External revenue | -660,000.00 | -1,660,000.00 | -400,000.00 |
+| IC revenue | – | -5,680,000.00 | -255,600.00 |
+| Payroll | 240,000.00 | 4,980,000.00 | 240,000.00 |
+| Other external costs | 40,000.00 | – | – |
+| IC costs | 199,000.00 | – | – |
+| FX result | – | 710,000.00 | 1,600.00 |
+| Bank | 500,000.00 | 10,250,000.00 | 338,000.00 |
+| IC receivables | – | 2,200,000.00 | 176,000.00 |
+| IC loan receivable | 200,000.00 | – | – |
+| Investment in subsidiaries | 75,000.00 | – | – |
+| IC payables | -94,000.00 | – | – |
+| IC loan payable | – | -8,800,000.00 | – |
+| Share capital | -500,000.00 | -2,000,000.00 | -100,000.00 |
+
 ### Profit and loss, 1 January to 2026-03-31
 
 | USD | US | UA | PL | Eliminations | Group |
