@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <record id="view_company_form" model="ir.ui.view">
+        <field name="name">res.company.form.inherit.delta.group.consolidation</field>
+        <field name="model">res.company</field>
+        <field name="inherit_id" ref="base.view_company_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='branches']" position="after">
+                <page string="Consolidation" name="consolidation">
+                    <group>
+                        <field name="elimination_company_id"
+                               domain="[('id', '!=', id), ('elimination_company_id', '=', False), ('parent_id', '=', False), ('child_ids', '=', False)]"
+                               options="{'no_quick_create': True}"
+                               invisible="consolidated_company_ids"/>
+                        <field name="consolidated_company_ids"
+                               widget="many2many_tags"
+                               readonly="1"
+                               invisible="not consolidated_company_ids"/>
+                    </group>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>
